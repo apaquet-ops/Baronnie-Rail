@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>PDI Baronnie Rail Inventory</title>
+
+<style>
+
+body{
+    font-family:Arial;
+    margin:0;
+    background:#e6e6e6;
+}
+
+.logo-wrap{
+    position:absolute;
+    top:10px;
+    left:10px;
+    z-index:1000;
+}
+
+.logo{ width:140px; }
+
+h1{
+    text-align:center;
+    margin-top:20px;
+}
+
+.topbar{
+    text-align:center;
+    padding:10px;
+}
+
+.container{
+    display:flex;
+    flex-direction:column;
+    padding:10px;
+    gap:10px;
+}
+
+.track{
+    background: repeating-linear-gradient(
+        90deg,
+        #c9c9c9,
+        #c9c9c9 6px,
+        #bdbdbd 6px,
+        #bdbdbd 12px
+    );
+
+    border-top:3px solid #666;
+    border-bottom:3px solid #666;
+    border-radius:5px;
+
+    padding:6px;
+    display:flex;
+    align-items:center;
+    overflow-x:auto;
+    gap:4px;
+    min-height:58px;
+}
+
+.track-header{
+    min-width:90px;
+    font-weight:bold;
+    font-size:12px;
+}
+
+.car{
+    width:85px;
+    min-width:70px;
+    padding:5px;
+    border-radius:4px;
+    background:#ccc;
+    border:1px solid #666;
+    font-size:10px;
+    text-align:center;
+}
+
+.loaded{ background:#f28b82; }
+.empty{ background:#f1c40f; }
+
+button{
+    font-size:9px;
+    margin-top:2px;
+}
+
+button:disabled{
+    opacity:0.4;
+    cursor:not-allowed;
+}
+
+.locked {
+    opacity:0.85;
+}
+
+#switchListView{
+    display:none;
+    padding:15px;
+}
+
+</style>
+</head>
+
+<body>
+
+<div class="logo-wrap">
+    <img src="pdi-logo.png" class="logo">
+</div>
+
+<h1>PDI Baronnie Rail Inventory</h1>
+
+<div class="topbar">
+
+    <textarea id="carId" placeholder="One car per line"></textarea>
+
+    <input id="newTrackId" placeholder="New Track ID">
+
+    <button onclick="addTrack()">Add Track</button>
+
+    <select id="trackSelect"></select>
+
+    <button onclick="addCar()">Add Car</button>
+
+    <input id="searchBox" placeholder="Search..." oninput="render()">
+
+    <button onclick="showSwitchList()">Switch List</button>
+
+    <button onclick="toggleMode()">Toggle View / Edit</button>
+
+    <span id="carCount"></span>
+</div>
+
+<div class="container" id="tracks"></div>
+
+<div id="switchListView"></div>
+
+<script>
+
+/* DATA */
+let tracks = JSON.parse(localStorage.getItem("railData")) || {};
+let trackOrder = JSON.parse(localStorage.getItem("trackOrder")) || [];
+let pulledFolder = JSON.parse(localStorage.getItem("pulledFolder")) || [];
+
+/* MODE */
+let editMode = false;
+
+/* DRAG */
+let draggedCar = null;
+let fromTrack = null;
+
+/* ELEMENTS */
+const container = document.getElementById("tracks");
+const searchBox = document.getElementById("searchBox");
+const carCount = document.getElementById("carCount");
+const trackSelect = document.getElementById("trackSelect");
+const newTrackId = document.getElementById("newTrackId");
+const carId = document.getElementById("carId");
+
+/* MODE */
+function toggleMode(){
+
+    if(!editMode){
+        let pass = prompt("Enter password:");
+
+        if(pass === "3360"){
+            editMode = true;
+            alert("Edit mode enabled");
+        } else {
+            alert("Wrong password");
+            return;
+        }
+    } else {
+        editMode = false;
+        alert("View mode enabled");
+    }
+
+    render();
+}
+
+/* SAVE */
+function save(){
+    localStorage.setItem("railData", JSON.stringify(tracks));
+    localStorage.setItem("trackOrder", JSON.stringify(trackOrder));
+    localStorage.setItem("pulledFolder", JSON.stringify(pulledFolder));
+}
+
+/* ORDER */
+function getOrderedTracks(){
+    return trackOrder
+        .filter(t => tracks[t])
+        .concat(Object.keys(tracks).filter(t => !trackOrder.includes(t)));
+}
+
+/* TRACK SELECT */
+function updateTrackSelect(){
+
+    trackSelect.innerHTML = "";
+
+    getOrderedTracks().forEach(t => {
+        let opt = document.createElement("option");
+        opt.value = t;
+        opt.textContent = "Track " + t;
+        trackSelect.appendChild(opt);
+    });
+}
+
+/* ADD TRACK */
+function addTrack(){
+    if(!editMode) return alert("View mode active");
+
+    let id = newTrackId.value.trim();
+    if(!id || tracks[id]) return;
+
+    tracks[id] = [];
+    trackOrder.push(id);
+
+    newTrackId.value = "";
+    render();
+}
+
+/* ADD CAR */
+function addCar(){
+    if(!editMode) return alert("View mode active");
+
+    let input = carId.value.trim();
+    let t = trackSelect.value;
+    if(!input || !tracks[t]) return;
+
+    input.split("\n").forEach(id=>{
+        id = id.trim();
+        if(!id) return;
+
+        let exists = Object.values(tracks).flat().some(c => c.id === id);
+        if(!exists){
+            tracks[t].push({ id, status:"loaded" });
+        }
+    });
+
+    carId.value = "";
+    render();
+}
+
+/* TOGGLE */
+function toggle(t,i){
+    if(!editMode) return;
+
+    let c = tracks[t][i];
+    if(!c) return;
+
+    c.status = c.status === "empty" ? "loaded" : "empty";
+    render();
+}
+
+/* DRAG */
+function dragCarStart(car,t,i){
+    if(!editMode) return;
+
+    draggedCar = { car, i };
+    fromTrack = t;
+}
+
+/* DROP */
+function dropCar(toTrack,toIndex){
+
+    if(!editMode) return;
+    if(!draggedCar) return;
+
+    let fromList = tracks[fromTrack];
+    let toList = tracks[toTrack];
+
+    let carObj = fromList.splice(draggedCar.i,1)[0];
+
+    if(fromTrack === toTrack){
+        if(toIndex > draggedCar.i) toIndex--;
+        toList.splice(toIndex,0,carObj);
+    } else {
+        toList.push(carObj);
+    }
+
+    draggedCar = null;
+    fromTrack = null;
+
+    render();
+}
+
+/* EDIT */
+function editCar(t,i){
+    if(!editMode) return;
+
+    document.getElementById(`view-${t}-${i}`).style.display = "none";
+    document.getElementById(`edit-${t}-${i}`).style.display = "block";
+}
+
+function saveCar(t,i){
+    if(!editMode) return;
+
+    let input = document.getElementById(`input-${t}-${i}`);
+    let newId = input.value.trim();
+
+    if(!newId) return;
+
+    let exists = Object.values(tracks).flat().some(c => c.id === newId);
+    if(exists){
+        alert("Car already exists");
+        return;
+    }
+
+    tracks[t][i].id = newId;
+    render();
+}
+
+/* SWITCH LIST */
+function showSwitchList(){
+
+    let v = document.getElementById("switchListView");
+    v.style.display = "block";
+    container.style.display = "none";
+
+    v.innerHTML = `
+        <h2>Switch List</h2>
+
+        <button onclick="showEmptyList()">Empty</button>
+        <button onclick="showPulledList()">Pulled</button>
+        <button onclick="printSwitchList()">Print</button>
+        <button onclick="closeSwitchList()">Close</button>
+
+        <hr>
+        <div id="switchContent"></div>
+    `;
+
+    setTimeout(showEmptyList, 0);
+}
+
+/* EMPTY LIST */
+function showEmptyList(){
+
+    let c = document.getElementById("switchContent");
+    let html = "";
+
+    getOrderedTracks().forEach(t=>{
+
+        let fullList = (tracks[t] || []).slice();
+
+        let empty = fullList.filter(car => car.status === "empty");
+
+        if(empty.length === 0) return;
+
+        html += `<h3>Track ${t}</h3><div class="track">`;
+
+        empty.forEach(car=>{
+
+            let index = fullList.findIndex(c => c.id === car.id);
+            let rtlPos = fullList.length - index;
+
+            html += `
+                <div class="car empty">
+                    <strong>${car.id}</strong><br>
+                    Pos ${rtlPos}<br>
+
+                    <button onclick="pullCar('${t}','${car.id}')">
+                        PULLED
+                    </button>
+                </div>
+            `;
+        });
+
+        html += `</div>`;
+    });
+
+    c.innerHTML = html || "<h3>No empty cars</h3>";
+}
+
+/* PULL */
+function pullCar(trackId, carId){
+
+    let list = tracks[trackId];
+    if(!list) return;
+
+    let index = list.findIndex(c => c.id === carId);
+    if(index === -1) return;
+
+    pulledFolder.push(list[index]);
+    list.splice(index,1);
+
+    save();
+
+    if(document.getElementById("switchListView").style.display === "block"){
+        showEmptyList();
+    }
+
+    render();
+}
+
+/* PULLED LIST (WITH REMOVE BUTTON) */
+function showPulledList(){
+
+    let c = document.getElementById("switchContent");
+
+    c.innerHTML = pulledFolder.length
+        ? `<div class="track">
+            ${pulledFolder.map((c,index)=>`
+                <div class="car loaded">
+                    <strong>${c.id}</strong><br>PULLED<br>
+
+                    <button onclick="removePulled(${index})">
+                        REMOVE
+                    </button>
+                </div>
+            `).join("")}
+           </div>`
+        : "<h3>No pulled cars</h3>";
+}
+
+/* REMOVE FROM PULLED */
+function removePulled(index){
+
+    if(index < 0 || index >= pulledFolder.length) return;
+
+    pulledFolder.splice(index,1);
+
+    save();
+
+    if(document.getElementById("switchListView").style.display === "block"){
+        showPulledList();
+    }
+
+    render();
+}
+
+/* PRINT */
+function printSwitchList(){
+
+    let content = document.getElementById("switchContent").innerHTML;
+
+    let win = window.open("", "", "width=900,height=600");
+
+    win.document.write(`
+        <html>
+        <head>
+            <title>Switch List</title>
+            <style>
+                body { font-family: Arial; padding:20px; }
+                .car { border:1px solid #000; padding:6px; margin:5px; display:inline-block; }
+                .empty { background:#f1c40f; }
+                .loaded { background:#f28b82; }
+            </style>
+        </head>
+        <body>
+            <h2>Switch List</h2>
+            ${content}
+        </body>
+        </html>
+    `);
+
+    win.document.close();
+    win.print();
+    win.close();
+}
+
+/* CLOSE */
+function closeSwitchList(){
+    document.getElementById("switchListView").style.display="none";
+    container.style.display="flex";
+    render();
+}
+
+/* RENDER */
+function render(){
+
+    container.innerHTML = "";
+
+    let q = searchBox.value.toLowerCase();
+    let total = 0;
+
+    getOrderedTracks().forEach(t=>{
+
+        let fullList = tracks[t] || [];
+
+        let list = fullList
+            .map((c,i)=>({c,i}))
+            .filter(x => x.c.id.toLowerCase().includes(q));
+
+        total += list.length;
+
+        let div = document.createElement("div");
+        div.className = "track";
+
+        if(!editMode) div.classList.add("locked");
+
+        div.ondragover = e => e.preventDefault();
+        div.ondrop = e => dropCar(t, fullList.length);
+
+        let header = document.createElement("div");
+        header.className = "track-header";
+        header.innerHTML = `Track ${t}<br>${list.length}`;
+
+        div.appendChild(header);
+
+        list.forEach(x=>{
+
+            let car = x.c;
+            let i = x.i;
+
+            let c = document.createElement("div");
+            c.className = "car " + car.status;
+            c.draggable = editMode;
+
+            c.ondragstart = () => dragCarStart(car,t,i);
+            c.ondragover = e => e.preventDefault();
+            c.ondrop = e => dropCar(t,i);
+
+            c.innerHTML = `
+                <div id="view-${t}-${i}">
+                    Pos ${i+1}<br>
+                    <strong>${car.id}</strong><br>
+                    ${car.status}
+                </div>
+
+                <div id="edit-${t}-${i}" style="display:none;">
+                    <input id="input-${t}-${i}" value="${car.id}" style="width:70px;">
+                </div>
+
+                <button onclick="toggle('${t}',${i})">
+                    ${car.status === "empty" ? "EMPTY" : "LOADED"}
+                </button>
+
+                <button onclick="editCar('${t}',${i})" ${!editMode ? "disabled" : ""}>
+                    Edit
+                </button>
+
+                <button onclick="saveCar('${t}',${i})" ${!editMode ? "disabled" : ""}>
+                    Save
+                </button>
+            `;
+
+            div.appendChild(c);
+        });
+
+        container.appendChild(div);
+    });
+
+    carCount.innerText = "Total Cars: " + total;
+
+    updateTrackSelect();
+    save();
+}
+
+render();
+
+</script>
+
+</body>
+</html>
